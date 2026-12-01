@@ -34,16 +34,24 @@ const clamp = (n: number, low: number, high: number) => (n < low ? low : n > hig
 // pipe always means the better state: a window's fill is what is left in it,
 // and the chain's is how far along the run is. This is the terminal's pipe,
 // where the only shapes are the ones in the font.
-const pipe = (fill: number) => {
-  const on = clamp(Math.round((fill / 100) * CELLS), 0, CELLS)
+const pipe = (fill: number, cells: number) => {
+  const rounded = clamp(Math.round((fill / 100) * cells), 0, cells)
+  // Any fill at all shows as at least one cell, so a pipe that has something
+  // in it is never drawn as empty. The drawn cylinder does the same with its
+  // two-pixel minimum.
+  const on = fill > 0 ? Math.max(rounded, 1) : 0
 
-  return { on: ON.repeat(on), off: OFF.repeat(CELLS - on) }
+  return { on: ON.repeat(on), off: OFF.repeat(cells - on) }
 }
 
 // The drawn pipe, for the surfaces that have Svg. CSS pixels, sized to sit on
 // a text row.
 const PIPE_W = 64
 const PIPE_H = 11
+// The chain gets half a pipe, so full it reaches only the halfway mark of a
+// usage pipe and the two can never be read as the same measure.
+const HALF_W = PIPE_W / 2
+const HALF_CELLS = CELLS / 2
 
 // An Svg is handed to the surface as markup and drawn as an image, so it
 // cannot read the theme's colours the way a Text can: these are fixed, and
@@ -52,8 +60,8 @@ const HEX: Record<Level, string> = { ok: '#1D9E75', warn: '#BA7517', low: '#E24B
 
 // One cylinder: a rounded track holding a rounded fill of the share given.
 // The track's grey is an alpha so it shows on either background.
-const cylinder = (fill: number, hex: string) => {
-  const span = clamp(fill / 100, 0, 1) * (PIPE_W - 2)
+const cylinder = (fill: number, hex: string, width: number) => {
+  const span = clamp(fill / 100, 0, 1) * (width - 2)
   const inner =
     span <= 0
       ? ''
@@ -62,9 +70,9 @@ const cylinder = (fill: number, hex: string) => {
         }" rx="${(PIPE_H - 2) / 2}" fill="${hex}"/>`
 
   return (
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${PIPE_W} ${PIPE_H}" ` +
-    `width="${PIPE_W}" height="${PIPE_H}">` +
-    `<rect x="0.5" y="0.5" width="${PIPE_W - 1}" height="${PIPE_H - 1}" ` +
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${PIPE_H}" ` +
+    `width="${width}" height="${PIPE_H}">` +
+    `<rect x="0.5" y="0.5" width="${width - 1}" height="${PIPE_H - 1}" ` +
     `rx="${(PIPE_H - 1) / 2}" fill="rgba(128,128,128,0.22)" stroke="${hex}" ` +
     `stroke-opacity="0.5"/>${inner}</svg>`
   )
@@ -223,7 +231,12 @@ const snapshot = async ($: EngineInterface, at: string): Promise<ChainView | nul
   const leftMin = Math.max(1, Math.round(TOTAL_MIN * (1 - pct / 100)))
 
   return {
-    pct: Math.round(pct),
+    // A run that has started never reads 0%. The backend stage is only a
+    // twentieth of the whole, so a few tests into it the true figure rounds
+    // to nothing and the pipe looks dead rather than early. Round any real
+    // progress up to 1 instead of rebalancing the stages, which are already
+    // in proportion to how long each one actually takes.
+    pct: pct > 0 ? Math.max(1, Math.round(pct)) : 0,
     stage,
     detail,
     left: `about ${leftMin} min left`,
@@ -432,7 +445,14 @@ export const register: Register = on => {
     // and takes its colour from how much is used, by the single rule levelOf
     // holds. The chain's "used" is how far along the run is, so its pipe runs
     // down as the run goes on and the figure beside it is the time still to go.
-    const parts: { key: string; label: string; fill: number; figure: string; level: Level }[] = []
+    const parts: {
+      key: string
+      label: string
+      fill: number
+      figure: string
+      level: Level
+      wide: boolean
+    }[] = []
     const resets: string[] = []
 
     if (run !== null) {
@@ -442,6 +462,7 @@ export const register: Register = on => {
         fill: run.pct,
         figure: run.done ? 'done' : run.left.replace('about ', '').replace(' min left', 'm'),
         level: chainLevel(run.pct, run.bad),
+        wide: false,
       })
     }
 
@@ -486,6 +507,7 @@ export const register: Register = on => {
           fill: leftOf(win.used),
           figure: `${leftOf(win.used)}%`,
           level: levelOf(Math.round(win.used)),
+          wide: true,
         })
 
         const brief = briefReset(win.resetsAt, limits.now)
@@ -511,7 +533,7 @@ export const register: Register = on => {
     // text that gives way to keep the band on one row: the reset times lose
     // their labels, then go, then the failure count goes.
     const room = parts.reduce(
-      (n, part) => n + part.label.length + part.figure.length + CELLS + 6,
+      (n, part) => n + part.label.length + part.figure.length + (part.wide ? CELLS : HALF_CELLS) + 6,
       0,
     )
     const spare = (extra: number) => e.props.bodyColumns - room - extra
@@ -539,7 +561,7 @@ export const register: Register = on => {
 
       parts.forEach((part, index) => {
         const tone = TONE[part.level]
-        const body = pipe(part.fill)
+        const body = pipe(part.fill, part.wide ? CELLS : HALF_CELLS)
 
         drawn.push(
           <Text key={`${part.key}-label`} weight="bold">
@@ -596,9 +618,9 @@ export const register: Register = on => {
         <Svg
           key={`${part.key}-pipe`}
           alt={`${part.label}, ${part.figure} left`}
-          width={PIPE_W}
+          width={part.wide ? PIPE_W : HALF_W}
           height={PIPE_H}
-          source={cylinder(part.fill, HEX[part.level])}
+          source={cylinder(part.fill, HEX[part.level], part.wide ? PIPE_W : HALF_W)}
         />,
         <Text key={`${part.key}-figure`} color={TONE[part.level]} weight="bold">
           {' '}
