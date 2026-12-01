@@ -308,76 +308,81 @@ const asLevel = (raw: Level | undefined): Level => raw ?? 'ok'
 
 const leftOf = (percentUsed: number) => clamp(Math.round(100 - percentUsed), 0, 100)
 
+// Everything that takes `$` is declared here, at the top of the file. The
+// engine reads the module's source before it runs and only lets `$` be used as
+// `$.noun.method(...)` or handed to a function declared at this level, so a
+// helper nested inside `register` fails the load outright.
+//
+// Raise a toast only when a window first reaches a level, so a long session is
+// told once per step down rather than at every measurement. A window that
+// resets goes back to ok, so the next time it fills it is announced again.
+const announce = async ($: EngineInterface, view: UsageView) => {
+  const seen = await read($, levels)
+  const now: Record<string, Level> = {}
+  const news: string[] = []
+
+  for (const limit of view.limits) {
+    const level = levelOf(Math.round(limit.percentUsed))
+    now[limit.kind] = level
+
+    if (RANK[level] > RANK[asLevel(seen[limit.kind])]) {
+      const resets = resetText(limit.resetsAt, view.now)
+      const used = Math.round(limit.percentUsed)
+      news.push(`${limitName(limit.kind)} at ${used}% used${resets === '' ? '' : ` (${resets})`}`)
+    }
+  }
+
+  await update($, levels, () => now)
+
+  if (news.length > 0) {
+    $.ui.toast(`Usage: ${news.join(' · ')}`)
+  }
+}
+
+const readUsage = async ($: EngineInterface) => {
+  try {
+    const now = await $.session.usage()
+    const view: UsageView = {
+      limits: now.rateLimits.map(limit => ({
+        kind: limit.kind,
+        percentUsed: limit.percentUsed,
+        resetsAt: limit.resetsAt,
+      })),
+      contextPercent: now.context.percent ?? null,
+      now: await $.clock.now(),
+    }
+
+    await update($, usage, () => view)
+    await announce($, view)
+  } catch {
+    // No reading yet; the next measurement fills it in.
+  }
+}
+
+const readChain = async ($: EngineInterface) => {
+  try {
+    const held = await read($, dir)
+    const at = await findDir($, held)
+
+    if (at === null) {
+      await update($, chain, () => null)
+
+      return
+    }
+
+    if (at !== held) {
+      await update($, dir, () => at)
+    }
+
+    const view = await snapshot($, at)
+    await update($, chain, () => view)
+  } catch {
+    // The bar stays as it was.
+  }
+}
+
 export const register: Register = on => {
   let timer: { cancel: () => void } | null = null
-
-  // Raise a toast only when a window first reaches a level, so a long session
-  // is told once per step down rather than at every measurement. A window that
-  // resets goes back to ok, so the next time it fills it is announced again.
-  const announce = async ($: EngineInterface, view: UsageView) => {
-    const seen = await read($, levels)
-    const now: Record<string, Level> = {}
-    const news: string[] = []
-
-    for (const limit of view.limits) {
-      const level = levelOf(Math.round(limit.percentUsed))
-      now[limit.kind] = level
-
-      if (RANK[level] > RANK[asLevel(seen[limit.kind])]) {
-        const resets = resetText(limit.resetsAt, view.now)
-        const used = Math.round(limit.percentUsed)
-        news.push(`${limitName(limit.kind)} at ${used}% used${resets === '' ? '' : ` (${resets})`}`)
-      }
-    }
-
-    await update($, levels, () => now)
-
-    if (news.length > 0) {
-      $.ui.toast(`Usage: ${news.join(' · ')}`)
-    }
-  }
-
-  const readUsage = async ($: EngineInterface) => {
-    try {
-      const now = await $.session.usage()
-      const view: UsageView = {
-        limits: now.rateLimits.map(limit => ({
-          kind: limit.kind,
-          percentUsed: limit.percentUsed,
-          resetsAt: limit.resetsAt,
-        })),
-        contextPercent: now.context.percent ?? null,
-        now: await $.clock.now(),
-      }
-
-      await update($, usage, () => view)
-      await announce($, view)
-    } catch {
-      // No reading yet; the next measurement fills it in.
-    }
-  }
-
-  const readChain = async ($: EngineInterface) => {
-    try {
-      const held = await read($, dir)
-      const at = await findDir($, held)
-
-      if (at === null) {
-        await update($, chain, () => null)
-
-        return
-      }
-
-      if (at !== held) {
-        await update($, dir, () => at)
-      }
-
-      const view = await snapshot($, at)
-      await update($, chain, () => view)
-    } catch {
-      // The bar stays as it was.
-    }
-  }
 
   on('session.start', async ($, e, next) => {
     timer?.cancel()
@@ -411,8 +416,16 @@ export const register: Register = on => {
     const run = await read($, chain)
     const limits = await read($, usage)
 
+    // Never yield silently. With nothing to show the row says so, so an empty
+    // band always means the hook did not run, never that it ran and passed.
     if (run === null && limits === null) {
-      return next(e)
+      const { Box, Text } = $.ui.resolve(e)
+
+      return (
+        <Box flexDirection="row">
+          <Text dimColor>chain-progress-band: no figures yet</Text>
+        </Box>
+      )
     }
 
     // Four pipes of one size on one row. Each drains as its thing is used up,
@@ -482,8 +495,16 @@ export const register: Register = on => {
       }
     }
 
+    // The other way to end up with nothing: figures that yield no pipe. Say
+    // that too, rather than leave an empty band to be read as a dead mod.
     if (parts.length === 0) {
-      return next(e)
+      const { Box, Text } = $.ui.resolve(e)
+
+      return (
+        <Box flexDirection="row">
+          <Text dimColor>chain-progress-band: nothing to draw</Text>
+        </Box>
+      )
     }
 
     // The pipes keep their size whatever the room, so it is only the trailing
