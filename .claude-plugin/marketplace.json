@@ -1,0 +1,5 @@
+{
+  "name": "chain-progress-band",
+  "owner": { "name": "Sarathskalleppey" },
+  "plugins": [{ "name": "chain-progress-band", "source": "./" }]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "chain-progress-band",
+  "version": "0.1.0",
+  "description": "Above the message box: the test chain's progress bar, and usage balance bars for the session and weekly limits plus context fill.",
+  "types": "./types/index.d.ts"
+}
